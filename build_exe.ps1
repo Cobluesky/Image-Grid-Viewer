@@ -21,7 +21,7 @@ if (Test-Path $venvPath) {
     Remove-Item -LiteralPath $venvPath -Recurse -Force
 }
 
-py -3.10 -m venv $venvPath
+py -3 -m venv $venvPath
 
 New-Item -ItemType Directory -Force $tempDir, $pipCacheDir, $pyInstallerCacheDir, $pyCacheDir | Out-Null
 
@@ -32,7 +32,7 @@ $env:PYINSTALLER_CONFIG_DIR = $pyInstallerCacheDir
 $env:PYTHONPYCACHEPREFIX = $pyCacheDir
 
 & $venvPython -m pip install --upgrade pip
-& $venvPython -m pip install --upgrade pyinstaller pillow pyside6
+& $venvPython -m pip install --upgrade pyinstaller "pyvips[binary]" pyside6
 
 $distExe = Join-Path $projectRoot "dist\ImageGridViewer.exe"
 
@@ -46,6 +46,7 @@ if (Test-Path $distExe) {
   --hidden-import PySide6.QtCore `
   --hidden-import PySide6.QtGui `
   --hidden-import PySide6.QtWidgets `
+  --hidden-import _libvips `
   --exclude-module PySide6.QtQml `
   --exclude-module PySide6.QtQmlCore `
   --exclude-module PySide6.QtQmlModels `

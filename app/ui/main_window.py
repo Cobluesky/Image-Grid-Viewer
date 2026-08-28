@@ -1,7 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
     QColorDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget, QGroupBox, QCheckBox
@@ -70,11 +70,41 @@ QSpinBox, QLineEdit {
 """
 
 
+class _PreviewSignals(QObject):
+    loaded = Signal(int, object, object, object)
+    failed = Signal(int, str)
+
+
+class _PreviewRunnable(QRunnable):
+    def __init__(
+        self,
+        source: TiledImageSource,
+        bounds: PixelBounds,
+        generation: int,
+    ) -> None:
+        super().__init__()
+        self.source = source
+        self.bounds = bounds
+        self.generation = generation
+        self.signals = _PreviewSignals()
+
+    def run(self) -> None:
+        try:
+            image = self.source.extract_region_preview_qimage(self.bounds)
+        except Exception as exc:
+            self.signals.failed.emit(self.generation, str(exc))
+            return
+        self.signals.loaded.emit(self.generation, self.source, self.bounds, image)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.state = AppState()
         self._image_source: TiledImageSource | None = None
+        self._preview_pool = QThreadPool(self)
+        self._preview_pool.setMaxThreadCount(2)
+        self._preview_generation = 0
         self.setWindowTitle("Image Grid Viewer")
         self.resize(1300, 900)
         self.setStyleSheet(DARK_STYLE)
@@ -254,6 +284,7 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Open Image", "", "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
         if not path: return
         try:
+            self._invalidate_preview_requests()
             self._image_source = TiledImageSource(Path(path))
             self.state.image.width = self._image_source.width
             self.state.image.height = self._image_source.height
@@ -305,6 +336,7 @@ class MainWindow(QMainWindow):
             x=self.cell_x_input.value(),
             y=self.cell_y_input.value(),
         )
+        self.state.selected_roi_index = self._roi_index_for_global_x(self.state.selected_cell.x)
         self.state.selection_active = True
         self.canvas.set_selected_cell(self.state.selected_cell)
         self.canvas.set_selected_roi_index(self.state.selected_roi_index)
@@ -333,6 +365,7 @@ class MainWindow(QMainWindow):
     def _handle_roi_changed(self, idx: int, defined: bool) -> None:
         if defined:
             self.state.rois[idx - 1].bounds = self.canvas.get_rois()[idx - 1]
+            self._ensure_grid_covers_defined_rois()
             self.state.selected_roi_index = 0
             self.state.selection_active = False
             self.canvas.set_selected_roi_index(0)
@@ -365,7 +398,8 @@ class MainWindow(QMainWindow):
         self._refresh_summary()
 
     def _handle_label_scale_change(self) -> None:
-        self.canvas.set_label_scale_percent(self.label_scale_input.value())
+        self.state.label_scale_percent = self.label_scale_input.value()
+        self.canvas.set_label_scale_percent(self.state.label_scale_percent)
 
     def _handle_label_toggle(self, checked: bool) -> None:
         self.state.label_visible = checked
@@ -401,6 +435,7 @@ class MainWindow(QMainWindow):
     def _apply_crop(self) -> None:
         b = self.canvas.get_crop_bounds()
         if b and self._image_source:
+            self._invalidate_preview_requests()
             self._image_source.apply_crop(b)
             self.state.image.width = self._image_source.width
             self.state.image.height = self._image_source.height
@@ -456,12 +491,9 @@ class MainWindow(QMainWindow):
 
             self.label_info.setText(
                 f"Label: {lbl}\nRegion: L{cell_b.left} T{cell_b.top} R{cell_b.right} B{cell_b.bottom}")
-            crop_preview = self._image_source.extract_region_preview(cell_b)
-            self.zoom_panel.set_zoom_content(
-                crop_preview,
-                lambda path, file_format, bounds=cell_b: self._image_source.save_region(bounds, path, file_format),
-            )
+            self._request_preview(cell_b)
         else:
+            self._invalidate_preview_requests()
             self.label_info.setText("Label: -")
             self.zoom_panel.set_zoom_content(None, None)
 
@@ -502,6 +534,7 @@ class MainWindow(QMainWindow):
 
         bounds = PixelBounds(left=left, top=top, right=right, bottom=bottom)
         self.state.rois[roi_index - 1].bounds = bounds
+        self._ensure_grid_covers_defined_rois()
         self.state.selected_roi_index = 0
         self.state.selection_active = False
         self.canvas.set_selected_roi_index(0)
@@ -511,3 +544,65 @@ class MainWindow(QMainWindow):
         self.roi2_button.setChecked(False)
         self._sync_roi_inputs()
         self._refresh_summary()
+
+    def _ensure_grid_covers_defined_rois(self) -> None:
+        defined_count = sum(1 for roi in self.state.rois if roi.bounds is not None)
+        if defined_count > 0 and self.columns_input.value() < defined_count:
+            self.columns_input.setValue(defined_count)
+
+    def _roi_index_for_global_x(self, global_x: int) -> int:
+        ordered = sorted(
+            [(index + 1, roi.bounds) for index, roi in enumerate(self.state.rois) if roi.bounds is not None],
+            key=lambda item: (item[1].left, item[1].top),
+        )
+        if not ordered:
+            return 0
+
+        columns_per_roi = allocate_columns_by_width(
+            self.state.grid.columns,
+            [bounds.width for _, bounds in ordered],
+        )
+        offset = 0
+        for (roi_index, _), column_count in zip(ordered, columns_per_roi, strict=False):
+            if offset < global_x <= offset + column_count:
+                return roi_index
+            offset += column_count
+        return 0
+
+    def _request_preview(self, bounds: PixelBounds) -> None:
+        source = self._image_source
+        if source is None:
+            return
+
+        self._preview_generation += 1
+        generation = self._preview_generation
+        self.zoom_panel.set_zoom_content(None, None)
+
+        worker = _PreviewRunnable(source, bounds, generation)
+        worker.signals.loaded.connect(self._handle_preview_loaded)
+        worker.signals.failed.connect(self._handle_preview_failed)
+        self._preview_pool.start(worker)
+
+    def _handle_preview_loaded(
+        self,
+        generation: int,
+        source: TiledImageSource,
+        bounds: PixelBounds,
+        image: QImage,
+    ) -> None:
+        if generation != self._preview_generation or source is not self._image_source or image.isNull():
+            return
+        pixmap = QPixmap.fromImage(image)
+        self.zoom_panel.set_zoom_content(
+            pixmap,
+            lambda path, file_format, source=source, bounds=bounds: source.save_region(bounds, path, file_format),
+        )
+
+    def _handle_preview_failed(self, generation: int, _message: str) -> None:
+        if generation != self._preview_generation:
+            return
+        self.zoom_panel.set_zoom_content(None, None)
+
+    def _invalidate_preview_requests(self) -> None:
+        self._preview_generation += 1
+        self._preview_pool.clear()

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 from math import ceil, floor, hypot
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen, QWheelEvent
+from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QThreadPool, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
 from PySide6.QtWidgets import QFrame
 
 from app.core.grid import (
@@ -15,7 +16,29 @@ from app.core.grid import (
     global_x_to_local_x,
 )
 from app.core.image_region import PixelBounds, compute_cell_bounds, compute_cell_bounds_within_bounds
-from app.core.tiled_image import TiledImageSource
+from app.core.tiled_image import TileKey, TiledImageSource
+
+
+class _TileSignals(QObject):
+    loaded = Signal(int, object, object)
+    failed = Signal(int, object, str)
+
+
+class _TileRunnable(QRunnable):
+    def __init__(self, source: TiledImageSource, key: TileKey, generation: int) -> None:
+        super().__init__()
+        self.source = source
+        self.key = key
+        self.generation = generation
+        self.signals = _TileSignals()
+
+    def run(self) -> None:
+        try:
+            image = self.source.render_tile_qimage(self.key)
+        except Exception as exc:
+            self.signals.failed.emit(self.generation, self.key, str(exc))
+            return
+        self.signals.loaded.emit(self.generation, self.key, image)
 
 
 class TiledImageCanvas(QFrame):
@@ -55,7 +78,20 @@ class TiledImageCanvas(QFrame):
         self._rois: list[PixelBounds | None] = [None, None]
         self._roi_define_index = 0
 
+        self._tile_pool = QThreadPool(self)
+        self._tile_pool.setMaxThreadCount(4)
+        self._tile_cache: OrderedDict[TileKey, QPixmap] = OrderedDict()
+        self._tile_cache_limit = 256
+        self._pending_tiles: set[TileKey] = set()
+        self._failed_tiles: set[TileKey] = set()
+        self._source_generation = 0
+
     def set_image_source(self, image_source: TiledImageSource | None) -> None:
+        self._source_generation += 1
+        self._tile_pool.clear()
+        self._tile_cache.clear()
+        self._pending_tiles.clear()
+        self._failed_tiles.clear()
         self._image_source = image_source
         self._crop_bounds = None
         self._point_start_image = None
@@ -252,13 +288,7 @@ class TiledImageCanvas(QFrame):
             target = self._image_rect()
             visible_target = target.intersected(self._content_rect())
             if not visible_target.isEmpty():
-                visible_bounds = self._widget_rect_to_image_bounds(visible_target)
-                tile = self._image_source.render_viewport(
-                    visible_bounds,
-                    max(1, int(visible_target.width())),
-                    max(1, int(visible_target.height())),
-                )
-                painter.drawPixmap(visible_target, tile, tile.rect())
+                self._draw_visible_tiles(painter, visible_target)
 
             self._draw_grid_and_labels(painter)
 
@@ -311,6 +341,62 @@ class TiledImageCanvas(QFrame):
 
     def _content_rect(self) -> QRectF:
         return QRectF(self.rect().adjusted(12, 12, -12, -12))
+
+    def _draw_visible_tiles(self, painter: QPainter, visible_target: QRectF) -> None:
+        source = self._image_source
+        if source is None:
+            return
+
+        visible_bounds = self._widget_rect_to_image_bounds(visible_target)
+        level = source.level_for_scale(self._view_scale)
+
+        for key in source.tile_keys_for_bounds(visible_bounds, level, margin=1):
+            if key not in self._tile_cache and key not in self._pending_tiles and key not in self._failed_tiles:
+                self._request_tile(key)
+
+        for key in source.tile_keys_for_bounds(visible_bounds, level):
+            pixmap = self._tile_cache.get(key)
+            if pixmap is None:
+                continue
+            self._tile_cache.move_to_end(key)
+            try:
+                bounds = source.tile_bounds(key)
+            except ValueError:
+                continue
+            target = self._image_bounds_to_widget_rect(bounds)
+            painter.drawPixmap(target, pixmap, pixmap.rect())
+
+    def _request_tile(self, key: TileKey) -> None:
+        source = self._image_source
+        if source is None:
+            return
+
+        self._pending_tiles.add(key)
+        worker = _TileRunnable(source, key, self._source_generation)
+        worker.signals.loaded.connect(self._handle_tile_loaded)
+        worker.signals.failed.connect(self._handle_tile_failed)
+        self._tile_pool.start(worker)
+
+    def _handle_tile_loaded(self, generation: int, key: TileKey, image: QImage) -> None:
+        if generation != self._source_generation:
+            return
+        self._pending_tiles.discard(key)
+
+        source = self._image_source
+        if source is None or key.version != source.version or image.isNull():
+            return
+
+        self._tile_cache[key] = QPixmap.fromImage(image)
+        self._tile_cache.move_to_end(key)
+        while len(self._tile_cache) > self._tile_cache_limit:
+            self._tile_cache.popitem(last=False)
+        self.update()
+
+    def _handle_tile_failed(self, generation: int, key: TileKey, _message: str) -> None:
+        if generation != self._source_generation:
+            return
+        self._pending_tiles.discard(key)
+        self._failed_tiles.add(key)
 
     def _has_image(self) -> bool:
         return self._image_source is not None and self._image_source.width > 0 and self._image_source.height > 0
@@ -490,6 +576,9 @@ class TiledImageCanvas(QFrame):
 
     def _draw_grid_region(self, painter: QPainter, bounds: PixelBounds, local_columns: int, global_x_offset: int) -> None:
         rect = self._image_bounds_to_widget_rect(bounds)
+        visible_rect = rect.intersected(self._content_rect())
+        if visible_rect.isEmpty():
+            return
         cell_width = rect.width() / local_columns
         cell_height = rect.height() / self._grid.rows
 
@@ -504,10 +593,18 @@ class TiledImageCanvas(QFrame):
         if not self._label_visible:
             return
 
+        if min(cell_width, cell_height) < 18:
+            return
+
+        first_column = max(1, int(floor((visible_rect.left() - rect.left()) / cell_width)) + 1)
+        last_column = min(local_columns, int(floor((visible_rect.right() - rect.left()) / cell_width)) + 1)
+        first_row = max(1, int(floor((visible_rect.top() - rect.top()) / cell_height)) + 1)
+        last_row = min(self._grid.rows, int(floor((visible_rect.bottom() - rect.top()) / cell_height)) + 1)
+
         font_size = max(6, int(min(cell_width, cell_height) * 0.25 * self._label_scale_percent / 100))
         painter.setFont(QFont("Segoe UI", font_size, QFont.Weight.DemiBold))
-        for row in range(1, self._grid.rows + 1):
-            for column in range(1, local_columns + 1):
+        for row in range(first_row, last_row + 1):
+            for column in range(first_column, last_column + 1):
                 label = str(compute_label(self._grid, CellCoordinate(global_x_offset + column, row)))
                 cell_rect = QRectF(
                     rect.left() + (column - 1) * cell_width,

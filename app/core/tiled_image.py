@@ -1,33 +1,59 @@
 from __future__ import annotations
 
-from collections import OrderedDict
+from dataclasses import dataclass
+from math import ceil, floor, log2
 from pathlib import Path
 
-from PIL import Image
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage, QPainter, QPixmap
+import pyvips
+from PySide6.QtGui import QImage, QPixmap
 
 from app.core.image_region import PixelBounds
 
 
-# This app works with trusted local image files, so we explicitly allow
-# very large pixel counts and handle memory by partial loading instead.
-Image.MAX_IMAGE_PIXELS = None
+DEFAULT_TILE_SIZE = 512
+DEFAULT_VIPS_CACHE_BYTES = 256 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class TileKey:
+    version: int
+    level: int
+    column: int
+    row: int
 
 
 class TiledImageSource:
-    _max_source_tile_size = 2048
+    """Lazy libvips-backed image source for very large raster images.
 
-    def __init__(self, path: Path) -> None:
+    Coordinates exposed by this class are always relative to the current crop.
+    libvips keeps the source lazy and only evaluates the requested region when a
+    tile, preview, or export is actually requested.
+    """
+
+    def __init__(self, path: Path, tile_size: int = DEFAULT_TILE_SIZE) -> None:
         self.path = Path(path)
-        with Image.open(self.path) as image:
-            width, height = image.size
+        if tile_size < 128:
+            raise ValueError("tile_size must be at least 128 pixels")
+
+        self.tile_size = tile_size
+
+        # Keep the operation cache bounded. The old implementation could create
+        # multiple large temporary RGBA buffers on the GUI thread; libvips is
+        # demand-driven, but its own cache still needs a ceiling for 300MB+ files.
+        pyvips.cache_set_max_mem(DEFAULT_VIPS_CACHE_BYTES)
+        pyvips.cache_set_max(512)
+        pyvips.cache_set_max_files(32)
+
+        self._source = pyvips.Image.new_from_file(str(self.path), access="random")
+        width, height = int(self._source.width), int(self._source.height)
+        if width <= 0 or height <= 0:
+            raise ValueError("image has invalid dimensions")
 
         self._original_bounds = PixelBounds(0, 0, width, height)
         self._current_bounds = self._original_bounds
-        self._cache_version = 0
-        self._render_cache: OrderedDict[tuple[int, int, int, int, int, int, int], QPixmap] = OrderedDict()
-        self._cache_limit = 24
+        self._version = 0
+        self._level_images: list[pyvips.Image] = []
+        self._rebuild_level_images()
 
     @property
     def width(self) -> int:
@@ -41,167 +67,227 @@ class TiledImageSource:
     def bounds(self) -> PixelBounds:
         return self._current_bounds
 
+    @property
+    def version(self) -> int:
+        return self._version
+
+    @property
+    def max_level(self) -> int:
+        largest = max(self.width, self.height)
+        if largest <= self.tile_size:
+            return 0
+        return max(0, ceil(log2(largest / self.tile_size)))
+
     def apply_crop(self, bounds: PixelBounds) -> None:
         self._current_bounds = self._to_original_bounds(bounds)
-        self._invalidate_cache()
+        self._version += 1
+        self._rebuild_level_images()
 
-    def render_viewport(self, bounds: PixelBounds, target_width: int, target_height: int) -> QPixmap:
-        safe_bounds = self._clamp_bounds(bounds)
-        if safe_bounds.width <= 0 or safe_bounds.height <= 0 or target_width <= 0 or target_height <= 0:
-            return QPixmap()
+    def level_for_scale(self, image_to_widget_scale: float) -> int:
+        """Choose the finest pyramid level that does not undersample the view."""
+        if image_to_widget_scale <= 0 or image_to_widget_scale >= 1.0:
+            return 0
+        level = floor(log2(1.0 / image_to_widget_scale))
+        return max(0, min(self.max_level, level))
 
-        key = (
-            self._cache_version,
-            safe_bounds.left,
-            safe_bounds.top,
-            safe_bounds.right,
-            safe_bounds.bottom,
-            target_width,
-            target_height,
+    def tile_key(self, level: int, column: int, row: int) -> TileKey:
+        self._validate_level(level)
+        if column < 0 or row < 0:
+            raise ValueError("tile coordinates must be non-negative")
+        return TileKey(self._version, level, column, row)
+
+    def tile_bounds(self, key: TileKey) -> PixelBounds:
+        if key.version != self._version:
+            raise ValueError("stale tile key")
+        self._validate_level(key.level)
+
+        span = self.tile_size * (1 << key.level)
+        left = key.column * span
+        top = key.row * span
+        right = min(self.width, left + span)
+        bottom = min(self.height, top + span)
+        if left >= self.width or top >= self.height or right <= left or bottom <= top:
+            raise ValueError("tile is outside the current image bounds")
+        return PixelBounds(left, top, right, bottom)
+
+    def tile_keys_for_bounds(self, bounds: PixelBounds, level: int, margin: int = 0) -> list[TileKey]:
+        self._validate_level(level)
+        safe = self._clamp_bounds(bounds)
+        span = self.tile_size * (1 << level)
+        max_column = max(0, (self.width - 1) // span)
+        max_row = max(0, (self.height - 1) // span)
+
+        start_column = max(0, safe.left // span - margin)
+        end_column = min(max_column, (safe.right - 1) // span + margin)
+        start_row = max(0, safe.top // span - margin)
+        end_row = min(max_row, (safe.bottom - 1) // span + margin)
+
+        return [
+            self.tile_key(level, column, row)
+            for row in range(start_row, end_row + 1)
+            for column in range(start_column, end_column + 1)
+        ]
+
+    def render_tile_qimage(self, key: TileKey) -> QImage:
+        """Render one fixed pyramid tile.
+
+        This method is intentionally QPixmap-free so it is safe to execute in a
+        QThreadPool worker. QPixmap creation remains on the GUI thread.
+        """
+        if key.version != self._version:
+            raise ValueError("stale tile key")
+
+        level_image = self._level_images[key.level]
+        left = key.column * self.tile_size
+        top = key.row * self.tile_size
+        if left >= level_image.width or top >= level_image.height:
+            raise ValueError("tile is outside the current image bounds")
+
+        width = min(self.tile_size, int(level_image.width) - left)
+        height = min(self.tile_size, int(level_image.height) - top)
+        image = self._to_rgba_uchar(
+            level_image.crop(left, top, width, height)
         )
-        cached = self._render_cache.get(key)
-        if cached is not None:
-            self._render_cache.move_to_end(key)
-            return cached
-
-        pixmap = QPixmap(max(1, target_width), max(1, target_height))
-        pixmap.fill(Qt.GlobalColor.transparent)
-
-        painter = QPainter(pixmap)
-        try:
-            with Image.open(self.path) as image:
-                for tile_bounds, target_x, target_y, tile_target_width, tile_target_height in self._iter_render_tiles(
-                    safe_bounds,
-                    target_width,
-                    target_height,
-                ):
-                    tile_image = self._open_region_from_image(
-                        image,
-                        tile_bounds,
-                        target_size=(tile_target_width, tile_target_height),
-                    )
-                    tile_pixmap = self._pil_to_pixmap(tile_image)
-                    painter.drawPixmap(target_x, target_y, tile_pixmap)
-        finally:
-            painter.end()
-
-        self._render_cache[key] = pixmap
-        while len(self._render_cache) > self._cache_limit:
-            self._render_cache.popitem(last=False)
-        return pixmap
+        return self._vips_to_qimage(image)
 
     def extract_region_preview(self, bounds: PixelBounds, max_side: int = 2048) -> QPixmap:
-        safe_bounds = self._clamp_bounds(bounds)
-        if safe_bounds.width <= 0 or safe_bounds.height <= 0:
-            return QPixmap()
+        return QPixmap.fromImage(self.extract_region_preview_qimage(bounds, max_side=max_side))
 
-        if safe_bounds.width >= safe_bounds.height:
-            target_width = min(max_side, safe_bounds.width)
-            target_height = max(1, round(safe_bounds.height * (target_width / safe_bounds.width)))
-        else:
-            target_height = min(max_side, safe_bounds.height)
-            target_width = max(1, round(safe_bounds.width * (target_height / safe_bounds.height)))
-
-        return self.render_viewport(safe_bounds, target_width, target_height)
+    def extract_region_preview_qimage(self, bounds: PixelBounds, max_side: int = 2048) -> QImage:
+        safe = self._clamp_bounds(bounds)
+        longest = max(safe.width, safe.height)
+        scale = min(1.0, max_side / longest) if longest > 0 else 1.0
+        target_width = max(1, round(safe.width * scale))
+        target_height = max(1, round(safe.height * scale))
+        image = self._render_region(safe, target_width=target_width, target_height=target_height)
+        return self._vips_to_qimage(image)
 
     def save_region(self, bounds: PixelBounds, path: str, file_format: str) -> bool:
-        safe_bounds = self._clamp_bounds(bounds)
-        if safe_bounds.width <= 0 or safe_bounds.height <= 0:
+        safe = self._clamp_bounds(bounds)
+        if safe.width <= 0 or safe.height <= 0:
             return False
 
-        image = self._open_region_image(safe_bounds)
-        save_image = image
-        normalized_format = "JPEG" if file_format.upper() == "JPG" else file_format.upper()
-        if normalized_format in {"JPEG", "BMP"}:
-            save_image = image.convert("RGB")
-        save_image.save(path, normalized_format)
-        return True
+        image = self._render_region(safe)
+        normalized = file_format.upper()
+        if normalized not in {"JPG", "JPEG", "PNG", "BMP"}:
+            raise ValueError(f"unsupported image format: {file_format}")
 
-    def _iter_render_tiles(
+        output = str(Path(path))
+        if normalized in {"JPG", "JPEG"}:
+            image.jpegsave(output, Q=95)
+            return True
+        if normalized == "PNG":
+            image.pngsave(output)
+            return True
+
+        # BMP is not a native libvips saver on every binary build. Prefer
+        # ImageMagick-backed magicksave when available and fall back to Qt for
+        # compatibility with the existing UI contract.
+        try:
+            image.magicksave(output, format="BMP")
+            return True
+        except pyvips.Error:
+            return self._vips_to_qimage(image).save(output, "BMP")
+
+    def _render_region(
         self,
         bounds: PixelBounds,
-        target_width: int,
-        target_height: int,
-    ) -> list[tuple[PixelBounds, int, int, int, int]]:
-        scale_x = target_width / bounds.width
-        scale_y = target_height / bounds.height
-        tiles: list[tuple[PixelBounds, int, int, int, int]] = []
+        target_width: int | None = None,
+        target_height: int | None = None,
+        current_bounds: PixelBounds | None = None,
+    ) -> pyvips.Image:
+        current = current_bounds or self._current_bounds
+        safe = self._clamp_bounds_for_size(bounds, current.width, current.height)
+        original = PixelBounds(
+            current.left + safe.left,
+            current.top + safe.top,
+            current.left + safe.right,
+            current.top + safe.bottom,
+        )
+        region = self._source.crop(original.left, original.top, original.width, original.height)
 
-        for top in range(bounds.top, bounds.bottom, self._max_source_tile_size):
-            bottom = min(bounds.bottom, top + self._max_source_tile_size)
-            for left in range(bounds.left, bounds.right, self._max_source_tile_size):
-                right = min(bounds.right, left + self._max_source_tile_size)
-
-                target_left = round((left - bounds.left) * scale_x)
-                target_top = round((top - bounds.top) * scale_y)
-                target_right = round((right - bounds.left) * scale_x)
-                target_bottom = round((bottom - bounds.top) * scale_y)
-                tile_target_width = max(1, target_right - target_left)
-                tile_target_height = max(1, target_bottom - target_top)
-
-                tiles.append(
-                    (
-                        PixelBounds(left, top, right, bottom),
-                        target_left,
-                        target_top,
-                        tile_target_width,
-                        tile_target_height,
-                    )
+        if target_width is not None and target_height is not None:
+            if region.width != target_width or region.height != target_height:
+                region = region.resize(
+                    target_width / region.width,
+                    vscale=target_height / region.height,
+                    kernel="linear",
                 )
-        return tiles
+
+        return self._to_rgba_uchar(region)
+
+    def _rebuild_level_images(self) -> None:
+        current = self._current_bounds
+        base = self._source.crop(current.left, current.top, current.width, current.height)
+        levels = [base]
+        for level in range(1, self.max_level + 1):
+            scale = 1.0 / (1 << level)
+            levels.append(base.resize(scale, kernel="linear"))
+        self._level_images = levels
+
+    @staticmethod
+    def _to_rgba_uchar(image: pyvips.Image) -> pyvips.Image:
+        try:
+            image = image.colourspace("srgb")
+        except pyvips.Error:
+            # Some unusual local files do not carry a convertible colourspace.
+            # Keep their first displayable bands instead of rejecting the file.
+            if image.bands > 4:
+                image = image.extract_band(0, n=4)
+
+        if image.format != "uchar":
+            shift = image.format in {"ushort", "uint", "ulong", "char", "short", "int"}
+            image = image.cast("uchar", shift=shift)
+
+        if image.bands == 1:
+            gray = image.extract_band(0)
+            image = gray.bandjoin([gray, gray, 255])
+        elif image.bands == 2:
+            gray = image.extract_band(0)
+            alpha = image.extract_band(1)
+            image = gray.bandjoin([gray, gray, alpha])
+        elif image.bands == 3:
+            image = image.bandjoin(255)
+        elif image.bands > 4:
+            image = image.extract_band(0, n=4)
+
+        return image
+
+    @staticmethod
+    def _vips_to_qimage(image: pyvips.Image) -> QImage:
+        if image.bands != 4:
+            raise ValueError(f"expected RGBA image, got {image.bands} bands")
+        memory = image.write_to_memory()
+        return QImage(
+            memory,
+            int(image.width),
+            int(image.height),
+            int(image.width) * 4,
+            QImage.Format.Format_RGBA8888,
+        ).copy()
 
     def _clamp_bounds(self, bounds: PixelBounds) -> PixelBounds:
-        left = max(0, min(self.width, bounds.left))
-        top = max(0, min(self.height, bounds.top))
-        right = max(left + 1, min(self.width, bounds.right))
-        bottom = max(top + 1, min(self.height, bounds.bottom))
+        return self._clamp_bounds_for_size(bounds, self.width, self.height)
+
+    @staticmethod
+    def _clamp_bounds_for_size(bounds: PixelBounds, width: int, height: int) -> PixelBounds:
+        if width <= 0 or height <= 0:
+            raise ValueError("image dimensions must be positive")
+        left = max(0, min(width - 1, bounds.left))
+        top = max(0, min(height - 1, bounds.top))
+        right = max(left + 1, min(width, bounds.right))
+        bottom = max(top + 1, min(height, bounds.bottom))
         return PixelBounds(left, top, right, bottom)
 
     def _to_original_bounds(self, bounds: PixelBounds) -> PixelBounds:
-        safe_bounds = self._clamp_bounds(bounds)
+        safe = self._clamp_bounds(bounds)
         return PixelBounds(
-            left=self._current_bounds.left + safe_bounds.left,
-            top=self._current_bounds.top + safe_bounds.top,
-            right=self._current_bounds.left + safe_bounds.right,
-            bottom=self._current_bounds.top + safe_bounds.bottom,
+            left=self._current_bounds.left + safe.left,
+            top=self._current_bounds.top + safe.top,
+            right=self._current_bounds.left + safe.right,
+            bottom=self._current_bounds.top + safe.bottom,
         )
 
-    def _open_region_image(
-        self,
-        bounds: PixelBounds,
-        target_size: tuple[int, int] | None = None,
-    ) -> Image.Image:
-        with Image.open(self.path) as image:
-            return self._open_region_from_image(image, bounds, target_size=target_size)
-
-    def _open_region_from_image(
-        self,
-        image: Image.Image,
-        bounds: PixelBounds,
-        target_size: tuple[int, int] | None = None,
-    ) -> Image.Image:
-        original_bounds = self._to_original_bounds(bounds)
-        region = image.crop(
-            (original_bounds.left, original_bounds.top, original_bounds.right, original_bounds.bottom)
-        )
-        region.load()
-        region = region.convert("RGBA")
-        if target_size is not None and region.size != target_size:
-            region = region.resize(target_size, Image.Resampling.BILINEAR)
-        return region
-
-    def _invalidate_cache(self) -> None:
-        self._cache_version += 1
-        self._render_cache.clear()
-
-    @staticmethod
-    def _pil_to_pixmap(image: Image.Image) -> QPixmap:
-        rgba = image.convert("RGBA")
-        qimage = QImage(
-            rgba.tobytes("raw", "RGBA"),
-            rgba.width,
-            rgba.height,
-            rgba.width * 4,
-            QImage.Format.Format_RGBA8888,
-        ).copy()
-        return QPixmap.fromImage(qimage)
+    def _validate_level(self, level: int) -> None:
+        if not (0 <= level <= self.max_level):
+            raise ValueError(f"level must be between 0 and {self.max_level}")

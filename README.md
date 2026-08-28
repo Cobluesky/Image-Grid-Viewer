@@ -13,7 +13,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" />
   <img src="https://img.shields.io/badge/PySide6-6.7+-41CD52?style=for-the-badge&logo=qt&logoColor=white" />
-  <img src="https://img.shields.io/badge/Pillow-10.0+-90422d?style=for-the-badge" />
+  <img src="https://img.shields.io/badge/libvips-pyvips-00bcd4?style=for-the-badge" />
   <img src="https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white" />
 </p>
 
@@ -25,7 +25,7 @@
 - **Global Coordinate System**: Utilizes a synchronized `Cols` and `Rows` system where cell indexing remains continuous even across separated ROIs.
 - **Precise Selection**: Supports selecting single cells via mouse clicks or by directly entering `Cell X, Y` coordinates.
 - **Interactive Canvas**: Provides smooth zooming via the mouse wheel and free panning by dragging with the middle mouse button.
-- **Large Image Mode**: Uses viewport-based partial rendering so very large source images can be opened more safely than the old full-frame loading approach.
+- **Large Image Mode**: Uses a libvips-backed multi-resolution tile pipeline, asynchronous decoding, viewport-only painting, and bounded memory caches for very large source images.
 
 #### 2. Region Selection (ROI & Crop)
 - **ROI Configuration**: Set up to two interest regions by clicking two points or entering numerical coordinates (L/T/R/B).
@@ -38,7 +38,7 @@
 ### 🛠 Tech Stack
 - **Language**: Python 3.10+
 - **GUI Framework**: PySide6 (Qt for Python)
-- **Image Processing**: Pillow
+- **Image Processing**: pyvips + bundled libvips
 - **Executable Build**: PyInstaller
 
 ### 🚀 Getting Started
@@ -49,7 +49,7 @@ git clone [https://github.com/Cobluesky/Image-Grid-Viewer.git](https://github.co
 cd Image-Grid-Viewer
 
 # Create and activate a virtual environment
-py -3.10 -m venv .venv
+py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
 # Install dependencies
@@ -114,7 +114,7 @@ This project is licensed under the **MIT License**.
 - **전역 좌표계**: ROI가 나뉘어 있어도 번호가 끊기지 않고 이어지는 전역 `Cols`, `Rows` 시스템을 사용합니다.
 - **정밀 선택**: 마우스 클릭 또는 `Cell X, Y` 좌표 직접 입력을 통한 단일 셀 선택 기능을 제공합니다.
 - **스마트 캔버스**: 마우스 휠을 이용한 확대/축소와 휠 클릭 드래그를 통한 자유로운 패닝을 지원합니다.
-- **대용량 이미지 대응**: 현재 보이는 영역만 부분 렌더링하는 방식으로 기존 전체 적재 방식보다 큰 이미지를 더 안정적으로 처리합니다.
+- **대용량 이미지 대응**: libvips 기반 다중 해상도 타일, 비동기 디코딩, 화면 가시 영역 전용 렌더링, 제한된 메모리 캐시를 사용합니다.
 
 #### 2. 영역 지정 (ROI & Crop)
 - **ROI 설정**: 두 점 클릭 또는 좌표 수치(L/T/R/B) 입력을 통해 최대 2개의 관심 영역을 설정할 수 있습니다.
@@ -127,7 +127,7 @@ This project is licensed under the **MIT License**.
 ### 🛠 기술 스택 (Tech Stack)
 - **언어**: Python 3.10+
 - **GUI 프레임워크**: PySide6 (Qt for Python)
-- **이미지 처리**: Pillow
+- **이미지 처리**: pyvips + 번들 libvips
 - **배포 빌드**: PyInstaller
 
 ### 🚀 시작하기 (Getting Started)
@@ -138,7 +138,7 @@ git clone [https://github.com/Cobluesky/Image-Grid-Viewer.git](https://github.co
 cd Image-Grid-Viewer
 
 # 가상환경 생성 및 활성화
-py -3.10 -m venv .venv
+py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
 # 의존성 설치

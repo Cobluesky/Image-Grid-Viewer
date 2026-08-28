@@ -68,15 +68,23 @@ def allocate_columns_by_width(total_columns: int, widths: list[int]) -> list[int
         raise ValueError("total_columns must be 1 or greater")
     if not widths:
         return []
+    if total_columns < len(widths):
+        raise ValueError("total_columns must be at least the number of regions")
 
     total_width = sum(max(0, width) for width in widths)
-    if total_width <= 0:
-        base = total_columns // len(widths)
-        remainder = total_columns % len(widths)
-        return [base + (1 if index < remainder else 0) for index in range(len(widths))]
+    remaining = total_columns - len(widths)
+    allocated = [1 for _ in widths]
+    if remaining == 0:
+        return allocated
 
-    raw_allocations = [(max(0, width) / total_width) * total_columns for width in widths]
-    allocated = [int(value) for value in raw_allocations]
+    if total_width <= 0:
+        base = remaining // len(widths)
+        remainder = remaining % len(widths)
+        return [1 + base + (1 if index < remainder else 0) for index in range(len(widths))]
+
+    raw_allocations = [(max(0, width) / total_width) * remaining for width in widths]
+    extras = [int(value) for value in raw_allocations]
+    allocated = [base + extra for base, extra in zip(allocated, extras, strict=False)]
     remainder = total_columns - sum(allocated)
 
     fractional = sorted(
