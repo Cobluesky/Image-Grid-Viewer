@@ -3,7 +3,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
-    QColorDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QComboBox, QSplitter, QColorDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget, QGroupBox, QCheckBox
 )
 from app.core.grid import MAX_COLUMNS, MAX_ROWS, allocate_columns_by_width, compute_label
@@ -11,7 +11,8 @@ from app.core.image_region import PixelBounds
 from app.core.tiled_image import TiledImageSource
 from app.models.state import AppState
 from app.ui.tiled_image_canvas import TiledImageCanvas
-from app.ui.zoom_panel import ZoomPanel
+from app.ui.model_panel import ModelPanel, decode_model
+from app.ui.zoom_panel import DetailDialog, ZoomPanel
 
 DARK_STYLE = """
 QMainWindow { background-color: #1a1a1a; }
@@ -36,6 +37,27 @@ QSpinBox {
     padding: 4px; color: #ffffff; 
 }
 QLabel#InfoValue { color: #aaaaaa; font-family: 'Consolas', monospace; }
+"""
+
+DARK_STYLE += """
+QDialog, QComboBox, QComboBox QAbstractItemView { background: #252525; color: #eee; }
+QComboBox { padding: 6px; border: 1px solid #454545; border-radius: 4px; }
+QSplitter::handle { background: #414652; }
+QSplitter::handle:hover { background: #007acc; }
+QPushButton:disabled { color: #888; }
+"""
+LIGHT_STYLE = DARK_STYLE + """
+QMainWindow, QDialog { background: #f3f6fa; }
+QWidget, QLabel#InfoValue { color: #203246; }
+QGroupBox { color: #185389; border-color: #c7d2df; }
+QSpinBox, QComboBox, QComboBox QAbstractItemView, QPushButton {
+    background: white; color: #203246; border-color: #b6c5d6;
+}
+QPushButton:hover { background: #deedff; }
+QPushButton#Primary, QPushButton:checked { background: #005a9e; color: white; }
+QPushButton#Danger { color: #ad2431; border-color: #dcafb6; }
+QPushButton#Danger:hover { background: #ffe6e6; }
+QSplitter::handle { background: #c7d2df; }
 """
 
 COLOR_DIALOG_STYLE = """
@@ -116,17 +138,27 @@ class MainWindow(QMainWindow):
         root.setSpacing(15)
 
         self.canvas = TiledImageCanvas()
-        root.addWidget(self.canvas, stretch=4)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(7)
+        root.addWidget(self.splitter)
+        self.splitter.addWidget(self.canvas)
 
         # Sidebar setup
         sidebar_scroll = QScrollArea()
         sidebar_scroll.setWidgetResizable(True)
         sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        sidebar_scroll.setStyleSheet("background: transparent;")
+        sidebar_scroll.setMinimumWidth(310)
+        sidebar_scroll.setStyleSheet("QScrollArea { background: transparent; }")
         sidebar_host = QWidget()
         sidebar = QVBoxLayout(sidebar_host)
         sidebar.setContentsMargins(0, 0, 5, 0)
         sidebar.setSpacing(10)
+
+        self.theme = QComboBox()
+        self.theme.addItems(["Dark", "Light"])
+        self.theme.currentTextChanged.connect(self._set_theme)
+        sidebar.addWidget(self.theme)
 
         # --- File & Tools ---
         file_group = QGroupBox("TOOLS")
@@ -146,6 +178,9 @@ class MainWindow(QMainWindow):
         file_l.addWidget(self.apply_crop_button)
         file_l.addWidget(self.cancel_crop_button)
         sidebar.addWidget(file_group)
+        self.models = ModelPanel(self._capture_model)
+        self.models.requested.connect(self._apply_model)
+        sidebar.addWidget(self.models)
 
         # --- ROI Controls ---
         roi_group = QGroupBox("REGION OF INTEREST")
@@ -207,13 +242,23 @@ class MainWindow(QMainWindow):
             lbl.setObjectName("InfoValue")
             status_l.addWidget(lbl)
 
+        self.detail = DetailDialog(self)
         self.zoom_panel = ZoomPanel()
         status_l.addWidget(self.zoom_panel)
-        sidebar.addWidget(status_group)
+        status_group.setMinimumWidth(280)
 
         sidebar.addStretch(1)
         sidebar_scroll.setWidget(sidebar_host)
-        root.addWidget(sidebar_scroll, stretch=1)
+        sidebar_host.setAutoFillBackground(False)
+        controls = QWidget()
+        stack = QVBoxLayout(controls)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.addWidget(sidebar_scroll, 3)
+        stack.addWidget(status_group, 2)
+        self.splitter.addWidget(controls)
+        self.splitter.setSizes([940, 330])
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
 
         # Signal Connections
         self.open_button.clicked.connect(self._open_image)
@@ -231,6 +276,7 @@ class MainWindow(QMainWindow):
         self.unselect_button.clicked.connect(self._clear_selection)
         self.label_toggle.toggled.connect(self._handle_label_toggle)
         self.label_color_button.clicked.connect(self._pick_label_color)
+        self.canvas.cellActivated.connect(self._open_detail)
         self.canvas.cellClicked.connect(self._handle_canvas_click)
         self.canvas.cropSelectionChanged.connect(self._handle_crop_selection_changed)
         self.canvas.roiChanged.connect(self._handle_roi_changed)
@@ -244,6 +290,11 @@ class MainWindow(QMainWindow):
         self._update_label_color_button()
         self._update_roi_input_ranges()
         self._sync_roi_inputs()
+
+    def _set_theme(self, name: str) -> None:
+        self.setStyleSheet(LIGHT_STYLE if name == "Light" else DARK_STYLE)
+        self.canvas.setStyleSheet("background: #e2e8f0; border: 1px solid #bccad8;" if name == "Light"
+                                  else "background: #121212; border: 1px solid #333; border-radius: 4px;")
 
     def _create_roi_coord_group(self, title: str) -> dict[str, object]:
         group = QGroupBox(title)
@@ -279,6 +330,44 @@ class MainWindow(QMainWindow):
             "apply": apply_button,
             "clear": clear_button,
         }
+
+    def _capture_model(self):
+        source = self._image_source
+        if source is None:
+            return None
+        return source.original_bounds, source.bounds, self.canvas.get_rois(), self.state.grid
+
+    def _apply_model(self, data):
+        source = self._image_source
+        if source is None:
+            QMessageBox.information(self, "Model", "Open an image first.")
+            return
+        try:
+            crop, rois, grid = decode_model(data, source.original_bounds)
+            # Always use original coordinates, even when applying the same model twice.
+            restored = TiledImageSource(source.path)
+            if restored.original_bounds != source.original_bounds:
+                raise ValueError("Image dimensions changed. Reopen the image.")
+            restored.apply_crop(crop)
+        except Exception as error:
+            QMessageBox.warning(self, "Cannot apply model", str(error))
+            return
+        self._invalidate_preview_requests()
+        self._cancel_crop()
+        self.roi1_button.setChecked(False)
+        self.roi2_button.setChecked(False)
+        self._clear_rois()
+        self._image_source = restored
+        self.state.image.width, self.state.image.height = restored.width, restored.height
+        self.canvas.set_image_source(restored)
+        self.columns_input.setValue(grid.columns)
+        self.rows_input.setValue(grid.rows)
+        for roi, bounds in zip(self.state.rois, rois, strict=True):
+            roi.bounds = bounds
+        self.canvas.set_rois(rois)
+        self._update_roi_input_ranges()
+        self._sync_roi_inputs()
+        self._refresh_summary()
 
     def _open_image(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Open Image", "", "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
@@ -321,6 +410,11 @@ class MainWindow(QMainWindow):
             self.canvas.set_selected_cell(self.state.selected_cell)
             self.canvas.set_selected_roi_index(self.state.selected_roi_index)
         self._refresh_summary()
+
+    def _open_detail(self, roi: int, x: int, y: int) -> None:
+        self._handle_canvas_click(roi, x, y)
+        if self.state.selection_active:
+            self.detail.show_module(self.screen(), f"Module {x}, {y}")
 
     def _handle_canvas_click(self, r_idx: int, x: int, y: int) -> None:
         self.state.selected_roi_index = r_idx
@@ -416,7 +510,8 @@ class MainWindow(QMainWindow):
         dialog.setWindowTitle("Select Label Color")
         dialog.setOption(QColorDialog.ColorDialogOption.ShowAlphaChannel, False)
         dialog.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
-        dialog.setStyleSheet(COLOR_DIALOG_STYLE)
+        if self.theme.currentText() == "Dark":
+            dialog.setStyleSheet(COLOR_DIALOG_STYLE)
         if dialog.exec():
             color = dialog.selectedColor()
             if color.isValid():
@@ -565,7 +660,9 @@ class MainWindow(QMainWindow):
         generation = self._preview_generation
         self.zoom_panel.set_zoom_content(None, None)
 
-        worker = _PreviewRunnable(source, bounds, generation)
+        self._preview_pool.clear()
+        frame, export = source.export_region(bounds)
+        worker = _PreviewRunnable(frame, export, generation)
         worker.signals.loaded.connect(self._handle_preview_loaded)
         worker.signals.failed.connect(self._handle_preview_failed)
         self._preview_pool.start(worker)
@@ -577,9 +674,11 @@ class MainWindow(QMainWindow):
         bounds: PixelBounds,
         image: QImage,
     ) -> None:
-        if generation != self._preview_generation or source is not self._image_source or image.isNull():
+        if generation != self._preview_generation or image.isNull():
             return
         pixmap = QPixmap.fromImage(image)
+        if self.detail.isVisible():
+            self.detail.image.display(pixmap)
         self.zoom_panel.set_zoom_content(
             pixmap,
             lambda path, file_format, source=source, bounds=bounds: source.save_region(bounds, path, file_format),
@@ -589,6 +688,8 @@ class MainWindow(QMainWindow):
         if generation != self._preview_generation:
             return
         self.zoom_panel.set_zoom_content(None, None)
+        if self.detail.isVisible():
+            self.detail.image.setText("Preview unavailable")
 
     def _invalidate_preview_requests(self) -> None:
         self._preview_generation += 1

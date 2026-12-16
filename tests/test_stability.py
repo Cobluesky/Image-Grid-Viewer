@@ -26,6 +26,9 @@ class StabilityTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        config = patch("app.ui.model_panel.QStandardPaths.writableLocation", return_value=tmp.name)
+        config.start()
+        self.addCleanup(config.stop)
         self.path = Path(tmp.name) / "source.png"
         pyvips.Image.xyz(2049, 801)[0].cast("ushort").pngsave(str(self.path), bitdepth=16)
         self.source = TiledImageSource(self.path)
@@ -70,7 +73,8 @@ class StabilityTests(unittest.TestCase):
         save = w.zoom_panel._save_handler
         assert save is not None
         self.assertTrue(save(str(out), "PNG"))
-        self.assertEqual(pyvips.Image.new_from_file(str(out)).width, 25)
+        self.assertEqual(w.canvas.selected_cell_bounds().width, 25)
+        self.assertEqual(pyvips.Image.new_from_file(str(out)).width, 31)
         w._clear_single_roi(2)
         self.assertFalse(w.state.selection_active)
         self.assertFalse(w.zoom_panel._save_button.isEnabled())

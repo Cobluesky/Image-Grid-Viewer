@@ -42,6 +42,7 @@ class _TileRunnable(QRunnable):
 
 
 class TiledImageCanvas(QFrame):
+    cellActivated = Signal(int, int, int)
     cellClicked = Signal(int, int, int)
     cropSelectionChanged = Signal(bool)
     zoomChanged = Signal(int)
@@ -249,6 +250,17 @@ class TiledImageCanvas(QFrame):
             self._clamp_pan()
             self.update()
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if (not self._has_image() or self._crop_mode or self._roi_define_index
+                or event.button() != Qt.MouseButton.LeftButton):
+            return
+        self._press_pos = None
+        point = self._widget_to_image(event.position())
+        if self._point_in_image(point):
+            cell = self._map_point_to_grid(point)
+            if cell[0] or not any(self._rois):
+                self.cellActivated.emit(*cell)
+
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if not self._has_image():
             return
@@ -269,7 +281,8 @@ class TiledImageCanvas(QFrame):
             image_pos = self._widget_to_image(self._press_pos)
             if self._point_in_image(image_pos):
                 roi_index, column, row = self._map_point_to_grid(image_pos)
-                self.cellClicked.emit(roi_index, column, row)
+                if roi_index or not any(self._rois):
+                    self.cellClicked.emit(roi_index, column, row)
 
         self._press_pos = None
         self._is_panning = False
@@ -540,7 +553,8 @@ class TiledImageCanvas(QFrame):
     def _map_point_to_grid(self, image_pos: QPointF) -> tuple[int, int, int]:
         rois, columns_per_roi, offsets = self._roi_layout()
         for order, (roi_index, roi_bounds) in enumerate(rois, start=1):
-            if roi_bounds.left <= image_pos.x() <= roi_bounds.right and roi_bounds.top <= image_pos.y() <= roi_bounds.bottom:
+            if (roi_bounds.left <= image_pos.x() < roi_bounds.right
+                    and roi_bounds.top <= image_pos.y() < roi_bounds.bottom):
                 local_columns = max(1, columns_per_roi[order - 1])
                 local_column = min(
                     local_columns,

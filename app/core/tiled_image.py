@@ -56,6 +56,10 @@ class TiledImageSource:
         self._rebuild_level_images()
 
     @property
+    def original_bounds(self) -> PixelBounds:
+        return self._original_bounds
+
+    @property
     def width(self) -> int:
         return self._current_bounds.width
 
@@ -150,6 +154,18 @@ class TiledImageSource:
         )
         return self._vips_to_qimage(image)
 
+    def export_region(self, cell: PixelBounds) -> tuple[TiledImageSource, PixelBounds]:
+        """Snapshot the original frame for preview and save, sharing lazy image data."""
+        from copy import copy
+
+        box = self._to_original_bounds(cell)
+        dx, dy = ceil(box.width / 10), ceil(box.height / 10)
+        frame = copy(self)
+        frame._current_bounds = self._original_bounds
+        return frame, frame._clamp_bounds(PixelBounds(
+            box.left - dx, box.top - dy, box.right + dx, box.bottom + dy,
+        ))
+
     def extract_region_preview(self, bounds: PixelBounds, max_side: int = 2048) -> QPixmap:
         return QPixmap.fromImage(self.extract_region_preview_qimage(bounds, max_side=max_side))
 
@@ -189,7 +205,7 @@ class TiledImageSource:
         try:
             image.magicksave(output, format="BMP")
             return True
-        except pyvips.Error:
+        except (AttributeError, pyvips.Error):
             return self._vips_to_qimage(image).save(output, "BMP")
 
     def _render_region(
