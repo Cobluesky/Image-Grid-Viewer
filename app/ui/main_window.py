@@ -6,8 +6,8 @@ from PySide6.QtWidgets import (
     QColorDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget, QGroupBox, QCheckBox
 )
-from app.core.grid import MAX_COLUMNS, MAX_ROWS, GridConfig, allocate_columns_by_width, compute_label, global_x_to_local_x
-from app.core.image_region import PixelBounds, compute_cell_bounds, compute_cell_bounds_within_bounds
+from app.core.grid import MAX_COLUMNS, MAX_ROWS, allocate_columns_by_width, compute_label
+from app.core.image_region import PixelBounds
 from app.core.tiled_image import TiledImageSource
 from app.models.state import AppState
 from app.ui.tiled_image_canvas import TiledImageCanvas
@@ -316,6 +316,10 @@ class MainWindow(QMainWindow):
         self.cell_x_input.setValue(self.state.selected_cell.x)
         self.cell_y_input.setValue(self.state.selected_cell.y)
         self.canvas.set_grid(self.state.grid)
+        if self.state.selection_active:
+            self.state.selected_roi_index = self._roi_index_for_global_x(self.state.selected_cell.x)
+            self.canvas.set_selected_cell(self.state.selected_cell)
+            self.canvas.set_selected_roi_index(self.state.selected_roi_index)
         self._refresh_summary()
 
     def _handle_canvas_click(self, r_idx: int, x: int, y: int) -> None:
@@ -387,9 +391,11 @@ class MainWindow(QMainWindow):
         self._refresh_summary()
 
     def _clear_single_roi(self, roi_index: int) -> None:
+        if self.state.rois[roi_index - 1].bounds is None:
+            return
         self.state.rois[roi_index - 1].bounds = None
         self.canvas.set_rois([r.bounds for r in self.state.rois])
-        if self.state.selected_roi_index == roi_index:
+        if self.state.selection_active:
             self.state.selected_roi_index = 0
             self.state.selection_active = False
             self.canvas.set_selected_roi_index(0)
@@ -462,32 +468,13 @@ class MainWindow(QMainWindow):
         )
 
         if self.state.selection_active:
-            if self.state.selected_roi_index and self.state.rois[self.state.selected_roi_index - 1].bounds:
-                ordered = sorted(
-                    [(i + 1, r.bounds) for i, r in enumerate(self.state.rois) if r.bounds],
-                    key=lambda x: (x[1].left, x[1].top),
-                )
-                columns_per_roi = allocate_columns_by_width(
-                    self.state.grid.columns,
-                    [bounds.width for _, bounds in ordered],
-                )
-                roi_order = [x[0] for x in ordered].index(self.state.selected_roi_index) + 1
-                roi_b = self.state.rois[self.state.selected_roi_index - 1].bounds
-                local_columns = max(1, columns_per_roi[roi_order - 1])
-                local_cell = self.state.selected_cell.__class__(
-                    x=global_x_to_local_x(self.state.selected_cell.x, columns_per_roi, roi_order),
-                    y=self.state.selected_cell.y,
-                )
-                cell_b = compute_cell_bounds_within_bounds(
-                    roi_b,
-                    GridConfig(local_columns, self.state.grid.rows),
-                    local_cell,
-                )
-                lbl = compute_label(self.state.grid, self.state.selected_cell)
-            else:
-                cell_b = compute_cell_bounds(self.state.image.width, self.state.image.height, self.state.grid,
-                                             self.state.selected_cell)
-                lbl = compute_label(self.state.grid, self.state.selected_cell)
+            try:
+                cell_b = self.canvas.selected_cell_bounds()
+            except ValueError as error:
+                self._clear_selection()
+                self.label_info.setText(str(error))
+                return
+            lbl = compute_label(self.state.grid, self.state.selected_cell)
 
             self.label_info.setText(
                 f"Label: {lbl}\nRegion: L{cell_b.left} T{cell_b.top} R{cell_b.right} B{cell_b.bottom}")

@@ -293,7 +293,7 @@ class TiledImageCanvas(QFrame):
             self._draw_grid_and_labels(painter)
 
             if self._selection_active:
-                bounds = self._selected_cell_bounds()
+                bounds = self.selected_cell_bounds()
                 highlight = self._image_bounds_to_widget_rect(bounds)
                 painter.fillRect(highlight, QColor(0, 122, 204, 40))
                 painter.setPen(QPen(QColor("#007acc"), 2))
@@ -593,7 +593,7 @@ class TiledImageCanvas(QFrame):
         if not self._label_visible:
             return
 
-        if min(cell_width, cell_height) < 18:
+        if min(cell_width, cell_height) < 2:
             return
 
         first_column = max(1, int(floor((visible_rect.left() - rect.left()) / cell_width)) + 1)
@@ -601,8 +601,23 @@ class TiledImageCanvas(QFrame):
         first_row = max(1, int(floor((visible_rect.top() - rect.top()) / cell_height)) + 1)
         last_row = min(self._grid.rows, int(floor((visible_rect.bottom() - rect.top()) / cell_height)) + 1)
 
-        font_size = max(6, int(min(cell_width, cell_height) * 0.25 * self._label_scale_percent / 100))
-        painter.setFont(QFont("Segoe UI", font_size, QFont.Weight.DemiBold))
+        # Qt point sizes vary with DPI. Fit the widest possible label in logical pixels.
+        inset = 1 if min(cell_width, cell_height) < 30 else 2
+        digits = len(str(self._grid.columns * self._grid.rows))
+        font = QFont("Segoe UI")
+        font.setWeight(QFont.Weight.DemiBold)
+        font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+        size = min(96, max(9, int(min(cell_width, cell_height) * self._label_scale_percent / 300)))
+        while True:
+            font.setPixelSize(size)
+            painter.setFont(font)
+            metrics = painter.fontMetrics()
+            if (metrics.horizontalAdvance("8" * digits) <= cell_width - 2 * inset
+                    and metrics.height() <= cell_height - 2 * inset):
+                break
+            if size <= 4:
+                return  # Too small for distinct digits; the selected label remains in the sidebar.
+            size -= 1
         for row in range(first_row, last_row + 1):
             for column in range(first_column, last_column + 1):
                 label = str(compute_label(self._grid, CellCoordinate(global_x_offset + column, row)))
@@ -611,13 +626,13 @@ class TiledImageCanvas(QFrame):
                     rect.top() + (row - 1) * cell_height,
                     cell_width,
                     cell_height,
-                ).adjusted(2, 2, -2, -2)
+                ).adjusted(inset, inset, -inset, -inset)
                 painter.setPen(QColor(0, 0, 0, 180))
                 painter.drawText(cell_rect.adjusted(1, 1, 1, 1), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, label)
                 painter.setPen(self._label_color)
                 painter.drawText(cell_rect, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, label)
 
-    def _selected_cell_bounds(self) -> PixelBounds:
+    def selected_cell_bounds(self) -> PixelBounds:
         if self._selected_roi_index:
             rois, columns_per_roi, _ = self._roi_layout()
             for order, (roi_index, roi_bounds) in enumerate(rois, start=1):

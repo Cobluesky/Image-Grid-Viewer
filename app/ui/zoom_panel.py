@@ -3,7 +3,7 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap, QWheelEvent
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QHBoxLayout, QLabel, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget, QPushButton
+    QFileDialog, QMessageBox, QFrame, QHBoxLayout, QLabel, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget, QPushButton
 )
 
 
@@ -119,7 +119,12 @@ class ZoomPanel(QFrame):
             file_format = "JPG"
         elif "Bitmap" in selected_filter:
             file_format = "BMP"
-        if self._save_handler is not None:
-            self._save_handler(path, file_format)
-            return
-        self._pixmap.save(path, file_format)
+        try:
+            if self._save_handler is not None:
+                saved = self._save_handler(path, file_format)
+            else:
+                saved = self._pixmap.save(path, file_format)
+            if not saved:
+                raise OSError(f"Could not write {path}")
+        except Exception as error:
+            QMessageBox.critical(self, "Save failed", str(error))

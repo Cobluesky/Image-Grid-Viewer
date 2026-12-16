@@ -34,6 +34,8 @@ def compute_cell_bounds(
     right = (cell.x * image_width) // grid.columns
     top = ((cell.y - 1) * image_height) // grid.rows
     bottom = (cell.y * image_height) // grid.rows
+    if right <= left or bottom <= top:
+        raise ValueError("Empty cell: reduce the grid or enlarge the ROI.")
     return PixelBounds(left=left, top=top, right=right, bottom=bottom)
 
 

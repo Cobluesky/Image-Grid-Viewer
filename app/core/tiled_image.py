@@ -164,11 +164,16 @@ class TiledImageSource:
 
     def save_region(self, bounds: PixelBounds, path: str, file_format: str) -> bool:
         safe = self._clamp_bounds(bounds)
-        if safe.width <= 0 or safe.height <= 0:
-            return False
+        normalized = file_format.upper()
+        if normalized == "PNG":
+            original = self._to_original_bounds(safe)
+            image = self._source.crop(original.left, original.top, original.width, original.height)
+            if image.interpretation == "cmyk":
+                image = image.colourspace("srgb")
+            image.pngsave(str(path), bitdepth=16 if image.format == "ushort" else 8)
+            return True
 
         image = self._render_region(safe)
-        normalized = file_format.upper()
         if normalized not in {"JPG", "JPEG", "PNG", "BMP"}:
             raise ValueError(f"unsupported image format: {file_format}")
 
@@ -176,9 +181,7 @@ class TiledImageSource:
         if normalized in {"JPG", "JPEG"}:
             image.jpegsave(output, Q=95)
             return True
-        if normalized == "PNG":
-            image.pngsave(output)
-            return True
+
 
         # BMP is not a native libvips saver on every binary build. Prefer
         # ImageMagick-backed magicksave when available and fall back to Qt for
@@ -221,8 +224,12 @@ class TiledImageSource:
         base = self._source.crop(current.left, current.top, current.width, current.height)
         levels = [base]
         for level in range(1, self.max_level + 1):
-            scale = 1.0 / (1 << level)
-            levels.append(base.resize(scale, kernel="linear"))
+            # Match the ceiling division used by tile_keys_for_bounds without shifting pixels.
+            factor = 1 << level
+            width = current.width + (-current.width % factor)
+            height = current.height + (-current.height % factor)
+            padded = base.embed(0, 0, width, height, extend="copy")
+            levels.append(padded.resize(1.0 / factor, kernel="linear"))
         self._level_images = levels
 
     @staticmethod
@@ -273,10 +280,10 @@ class TiledImageSource:
     def _clamp_bounds_for_size(bounds: PixelBounds, width: int, height: int) -> PixelBounds:
         if width <= 0 or height <= 0:
             raise ValueError("image dimensions must be positive")
-        left = max(0, min(width - 1, bounds.left))
-        top = max(0, min(height - 1, bounds.top))
-        right = max(left + 1, min(width, bounds.right))
-        bottom = max(top + 1, min(height, bounds.bottom))
+        left, top = max(0, bounds.left), max(0, bounds.top)
+        right, bottom = min(width, bounds.right), min(height, bounds.bottom)
+        if left >= right or top >= bottom:
+            raise ValueError("Region does not contain any image pixels")
         return PixelBounds(left, top, right, bottom)
 
     def _to_original_bounds(self, bounds: PixelBounds) -> PixelBounds:
