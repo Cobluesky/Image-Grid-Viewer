@@ -33,8 +33,7 @@
 
 #### 3. Visualization & Export
 - **Customizable Labels**: Real-time adjustment of grid label visibility, font scale (50% to 300%), and color.
-- **Inspect and export**: Double-click a module for a detail window at 70% of screen width and height. Esc or Back returns to the canvas. Preview and export (PNG, JPG, BMP) include a 10% margin per side, extending beyond the crop up to the original image edges.
-- **Models**: Save as… stores crop, ROIs and grid dimensions locally. Choose a model or click Apply on an image of the same original resolution. Switch between light and dark themes and drag the divider to resize the sidebar.
+- **Zoom View & Save**: View selected cells in a dedicated panel with up to 800% magnification and export them instantly as image files (PNG, JPG, BMP).
 
 ### 🛠 Tech Stack
 - **Language**: Python 3.10+
@@ -123,8 +122,7 @@ This project is licensed under the **MIT License**.
 
 #### 3. 시각화 및 출력
 - **커스텀 라벨**: 그리드 라벨의 표시 여부, 크기(50%~300%), 색상을 실시간으로 변경할 수 있습니다.
-- **확대 및 저장**: 모듈을 더블클릭하면 화면 너비와 높이의 70% 크기로 상세 창이 열립니다. Esc 또는 Back으로 돌아갑니다. 미리보기와 저장 파일(PNG, JPG, BMP)은 모듈 상하좌우에 10%씩 여백을 포함합니다. Crop 밖의 원본 픽셀도 포함하며 원본 경계에서 제한됩니다.
-- **모델 프리셋**: Save as…로 Crop, ROI, 행과 열을 로컬에 저장합니다. 원본 해상도가 같은 이미지에서 모델을 선택하거나 Apply를 누르세요. 테마와 좌우 패널 너비도 조절할 수 있습니다.
+- **확대 뷰 및 저장**: 선택된 셀은 우측 하단 패널에서 최대 800%까지 확대 확인이 가능하며, 개별 이미지 파일(PNG, JPG, BMP)로 즉시 저장할 수 있습니다.
 
 ### 🛠 기술 스택 (Tech Stack)
 - **언어**: Python 3.10+

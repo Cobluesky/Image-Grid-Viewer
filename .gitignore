@@ -18,3 +18,7 @@ codex_large_test.png
 /[0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_][0-9a-z_]
 generate_resume_pdf*.py
 resume_shin_haneul.*
+
+# Local working notes
+/CHANGELOG.md
+/ROADMAP.md
