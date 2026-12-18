@@ -1,5 +1,7 @@
 ﻿# 🖼️ Image Grid Viewer
 
+**v2.1.0 · Windows x64** — [Download ImageGridViewer.exe / 실행 파일 다운로드](https://github.com/Cobluesky/Image-Grid-Viewer/releases/download/2.1.0/ImageGridViewer.exe) · [Release notes / 변경 사항](https://github.com/Cobluesky/Image-Grid-Viewer/releases/tag/2.1.0)
+
 <p align="center">
   <a href="#-english-version">English</a> | <a href="#-한국어-버전">한국어</a>
 </p>
@@ -33,7 +35,14 @@
 
 #### 3. Visualization & Export
 - **Customizable Labels**: Real-time adjustment of grid label visibility, font scale (50% to 300%), and color.
-- **Zoom View & Save**: View selected cells in a dedicated panel with up to 800% magnification and export them instantly as image files (PNG, JPG, BMP).
+- **Inspect and export**: Double-click a cell for a 70% screen detail window. Return with Esc or Back. The preview fits the full PNG, JPG or BMP export, including a 10% margin on each side clipped to the original image edges. Drag the sidebar divider to resize it or switch between light and dark themes.
+
+### Portable presets · New in 2.1.0
+1. Open an image, apply a crop if needed and set the ROIs, columns and rows. Under **MODEL PRESETS**, click **Save as…** to save one model per JSON file.
+2. On another PC, open an image with the same original pixel dimensions. Click **Load…** or drop the JSON file onto the window. **Apply** reloads it from disk. Check alignment if the camera position changed.
+3. **Remove** only clears the session entry. **Open folder** opens the preset directory. Files contain the original dimensions, crop, ROIs and grid settings, not the image or its path.
+
+**Upgrading from 2.0:** Use **Export 2.0 model…** to export one model at a time without changing the original library. If the library is missing or unreadable, choose a backup `models.json`.
 
 ### 🛠 Tech Stack
 - **Language**: Python 3.10+
@@ -45,7 +54,7 @@
 #### Installation
 ```powershell
 # Clone the repository
-git clone [https://github.com/Cobluesky/Image-Grid-Viewer.git](https://github.com/Cobluesky/Image-Grid-Viewer.git)
+git clone https://github.com/Cobluesky/Image-Grid-Viewer.git
 cd Image-Grid-Viewer
 
 # Create and activate a virtual environment
@@ -122,7 +131,14 @@ This project is licensed under the **MIT License**.
 
 #### 3. 시각화 및 출력
 - **커스텀 라벨**: 그리드 라벨의 표시 여부, 크기(50%~300%), 색상을 실시간으로 변경할 수 있습니다.
-- **확대 뷰 및 저장**: 선택된 셀은 우측 하단 패널에서 최대 800%까지 확대 확인이 가능하며, 개별 이미지 파일(PNG, JPG, BMP)로 즉시 저장할 수 있습니다.
+- **상세 보기 및 저장**: 셀을 더블클릭하면 화면 너비와 높이의 70% 크기로 상세 창이 열립니다. Esc 또는 Back으로 돌아갑니다. 미리보기는 PNG·JPG·BMP로 저장할 영역 전체를 보여줍니다. 상하좌우에 10%씩 여백을 추가하되 원본 경계에서 제한합니다. 사이드바 너비와 라이트·다크 테마도 조절할 수 있습니다.
+
+### 모델 프리셋 공유 · 2.1.0 신규 기능
+1. 이미지를 열고 필요한 경우 크롭을 적용한 뒤 ROI와 열·행 수를 설정합니다. **MODEL PRESETS → Save as…**에서 모델별 JSON 파일을 저장합니다.
+2. 다른 PC에서 원본 해상도가 같은 이미지를 엽니다. **Load…**로 JSON 파일을 선택하거나 창에 끌어다 놓습니다. **Apply**는 파일을 다시 읽어 적용합니다. 촬영 위치가 달라졌다면 정렬을 확인하세요.
+3. **Remove**는 현재 목록에서만 항목을 제거하며 파일을 삭제하지 않습니다. **Open folder**는 프리셋 폴더를 엽니다. JSON에는 원본 해상도, 크롭, ROI, 그리드 설정만 들어가며 사진과 원본 경로는 포함되지 않습니다.
+
+**2.0 사용자:** **Export 2.0 model…**에서 기존 모델을 하나씩 내보내세요. 기존 파일이 없거나 읽을 수 없으면 백업한 `models.json`을 선택합니다. 원본 설정은 변경되지 않습니다.
 
 ### 🛠 기술 스택 (Tech Stack)
 - **언어**: Python 3.10+
@@ -134,7 +150,7 @@ This project is licensed under the **MIT License**.
 #### 설치 방법
 ```powershell
 # 저장소 클론
-git clone [https://github.com/Cobluesky/Image-Grid-Viewer.git](https://github.com/Cobluesky/Image-Grid-Viewer.git)
+git clone https://github.com/Cobluesky/Image-Grid-Viewer.git
 cd Image-Grid-Viewer
 
 # 가상환경 생성 및 활성화

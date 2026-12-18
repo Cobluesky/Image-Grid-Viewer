@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -123,11 +124,17 @@ class WorkflowTests(unittest.TestCase):
             controls["bottom"].setValue(300)
             w._apply_roi_from_inputs(idx)
         rois = w.canvas.get_rois()
-        with patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("Model A", True)):
+        path = self.folder / "모델 A.json"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
             w.models.add_button.click()
-        self.assertTrue(w.models.path.exists())
-        w.models.reload()
-        self.assertEqual(w.models.list.currentText(), "Model A")
+        self.assertTrue(path.exists())
+        self.assertFalse(w.models.path.exists())
+        self.assertEqual(set(json.loads(path.read_text(encoding="utf-8"))), {"size", "crop", "rois", "grid"})
+        w.models.remove_button.click()
+        self.assertTrue(path.exists())
+        with patch.object(QFileDialog, "getOpenFileName", return_value=(str(path), "")):
+            w.models.load_button.click()
+        self.assertEqual(w.models.list.currentText(), "모델 A")
         w._clear_rois()
         w.columns_input.setValue(2)
         w.rows_input.setValue(2)
@@ -169,19 +176,22 @@ class WorkflowTests(unittest.TestCase):
     def test_concurrent_model_updates(self):
         from app.ui.model_panel import ModelPanel
         a = self.w.models
-        b = ModelPanel(self.w._capture_model)
-        with patch("PySide6.QtWidgets.QInputDialog.getText", side_effect=[("A", True), ("B", True)]):
+        b = ModelPanel(self.w._capture_model, self.w._apply_model)
+        path = self.folder / "shared.json"
+        from PySide6.QtWidgets import QMessageBox
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")), \
+                patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
             a.save()
-            b.save()
-        self.assertEqual(set(b.records), {"A", "B"})
-        with patch.object(a, "confirm", return_value=True):
-            a.delete()
-        self.assertEqual(set(a.records), {"B"})
-        b.list.setCurrentText("A")
-        with patch.object(b, "confirm", return_value=True), patch("PySide6.QtWidgets.QMessageBox.warning") as warn:
-            b.delete()
-            warn.assert_called_once()
-        self.assertEqual(set(b.records), {"B"})
+            self.assertTrue(path.exists())
+            b.load_path(path)
+            self.w.columns_input.setValue(8)
+            a.save()
+            latest = path.read_bytes()
+            self.w.columns_input.setValue(9)
+            with patch("PySide6.QtWidgets.QMessageBox.warning") as warn:
+                b.save()
+                warn.assert_called_once()
+            self.assertEqual(path.read_bytes(), latest)
 
     def test_adjacent_roi_boundary(self):
         from PySide6.QtCore import QPointF
@@ -200,3 +210,102 @@ class WorkflowTests(unittest.TestCase):
         detail.resize(500, 400)
         self.app.processEvents()
         self.assertEqual(detail.image.text(), "Preview unavailable")
+
+    def test_export_legacy_without_modifying_library(self):
+        panel = self.w.models
+        target = self.folder / "export.json"
+        data = {"size": [600, 400], "grid": {"columns": 12, "rows": 4},
+                "crop": {"left": 10, "top": 5, "right": 580, "bottom": 300}, "rois": [None, None]}
+        library = json.dumps({"A": data}).encode()
+        panel.path.parent.mkdir(parents=True, exist_ok=True)
+        panel.path.write_bytes(library)
+        self.assertTrue(hasattr(panel, "legacy_button"))
+        with patch("PySide6.QtWidgets.QInputDialog.getItem", return_value=("A", True)), \
+                patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+            panel.legacy_button.click()
+        self.assertEqual(panel.path.read_bytes(), library)
+        self.assertEqual(json.loads(target.read_text()), data)
+        panel.apply_button.click()
+        self.assertEqual(self.w.state.grid.columns, 12)
+
+    def test_drop_preset(self):
+        from PySide6.QtCore import QMimeData, QPointF, QUrl
+        from PySide6.QtGui import QDragEnterEvent, QDropEvent
+        w = self.w
+        target = self.folder / "drop.json"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+            w.models.save()
+        w.columns_input.setValue(2)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(target))])
+        for kind in (QDragEnterEvent, QDropEvent):
+            event = kind(QPointF(20, 20), Qt.DropAction.CopyAction, mime,
+                         Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+            self.app.sendEvent(w, event)
+            self.assertTrue(event.isAccepted())
+        self.assertEqual(w.state.grid.columns, 6)
+
+    def test_cancel_and_unsafe_files_leave_state_intact(self):
+        from PySide6.QtWidgets import QMessageBox
+        panel = self.w.models
+        path = self.folder / "standalone.json"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=("", "")):
+            panel.save()
+        self.assertEqual(panel.list.count(), 0)
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
+            panel.save()
+        valid = json.loads(path.read_bytes())
+        bad = self.folder / "bad.json"
+        before = self.w._capture_model()
+        for text in ("{", "{}", json.dumps({**valid, "size": [800, 600]}),
+                     json.dumps({**valid, "rois": [None]}), json.dumps({**valid, "rois": [{}, None]})):
+            bad.write_text(text)
+            with patch("PySide6.QtWidgets.QMessageBox.warning") as warn:
+                panel.load_path(bad)
+                warn.assert_called_once()
+            self.assertEqual(self.w._capture_model(), before)
+            self.assertEqual(panel.list.count(), 1)
+        self.w.columns_input.setValue(10)
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")), \
+                patch("PySide6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
+            panel.save()
+        self.assertEqual(json.loads(path.read_bytes()), valid)
+
+    def test_failed_apply_does_not_authorize_overwrite(self):
+        from PySide6.QtWidgets import QMessageBox
+        panel = self.w.models
+        path = self.folder / "updated.json"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")), \
+                patch.object(QMessageBox, "warning"), \
+                patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            panel.save()
+            data = json.loads(path.read_bytes())
+            data["grid"]["columns"] = 12
+            path.write_text(json.dumps(data))
+            with patch("app.ui.main_window.TiledImageSource", side_effect=OSError("missing")):
+                panel.apply()
+            self.assertEqual(self.w.state.grid.columns, 6)
+            panel.save()
+            self.assertEqual(json.loads(path.read_bytes()), data)
+
+    def test_browse_legacy_when_default_is_corrupt(self):
+        self._check_backup_picker("{")
+
+    def test_browse_legacy_when_default_is_empty(self):
+        self._check_backup_picker("{}")
+
+    def _check_backup_picker(self, content):
+        panel = self.w.models
+        panel.path.parent.mkdir(parents=True, exist_ok=True)
+        panel.path.write_text(content)
+        backup = self.folder / "backup.json"
+        data = {"size": [600, 400], "grid": {"columns": 6, "rows": 4},
+                "crop": {"left": 0, "top": 0, "right": 600, "bottom": 400}, "rois": [None, None]}
+        backup.write_text(json.dumps({"A": data}))
+        with patch("PySide6.QtWidgets.QMessageBox.warning"), \
+                patch.object(QFileDialog, "getOpenFileName", return_value=(str(backup), "")), \
+                patch("PySide6.QtWidgets.QInputDialog.getItem", return_value=("A", True)), \
+                patch.object(panel, "save_data") as save:
+            panel.export_legacy()
+            save.assert_called_once_with(data)
+        self.assertEqual(panel.path.read_text(), content)

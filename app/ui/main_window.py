@@ -128,6 +128,7 @@ class MainWindow(QMainWindow):
         self._preview_pool.setMaxThreadCount(2)
         self._preview_generation = 0
         self.setWindowTitle("Image Grid Viewer")
+        self.setAcceptDrops(True)
         self.resize(1300, 900)
         self.setStyleSheet(DARK_STYLE)
 
@@ -178,8 +179,7 @@ class MainWindow(QMainWindow):
         file_l.addWidget(self.apply_crop_button)
         file_l.addWidget(self.cancel_crop_button)
         sidebar.addWidget(file_group)
-        self.models = ModelPanel(self._capture_model)
-        self.models.requested.connect(self._apply_model)
+        self.models = ModelPanel(self._capture_model, self._apply_model)
         sidebar.addWidget(self.models)
 
         # --- ROI Controls ---
@@ -331,17 +331,38 @@ class MainWindow(QMainWindow):
             "clear": clear_button,
         }
 
+    @staticmethod
+    def _dropped_preset(event):
+        urls = event.mimeData().urls()
+        if len(urls) == 1 and urls[0].isLocalFile() and event.possibleActions() & Qt.DropAction.CopyAction:
+            path = Path(urls[0].toLocalFile())
+            if path.suffix.lower() == ".json":
+                return path
+        return None
+
+    def dragEnterEvent(self, event):
+        if self._dropped_preset(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+
+    def dropEvent(self, event):
+        path = self._dropped_preset(event)
+        if path:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.models.load_path(path)
+
     def _capture_model(self):
         source = self._image_source
         if source is None:
             return None
         return source.original_bounds, source.bounds, self.canvas.get_rois(), self.state.grid
 
-    def _apply_model(self, data):
+    def _apply_model(self, data) -> bool:
         source = self._image_source
         if source is None:
             QMessageBox.information(self, "Model", "Open an image first.")
-            return
+            return False
         try:
             crop, rois, grid = decode_model(data, source.original_bounds)
             # Always use original coordinates, even when applying the same model twice.
@@ -351,7 +372,7 @@ class MainWindow(QMainWindow):
             restored.apply_crop(crop)
         except Exception as error:
             QMessageBox.warning(self, "Cannot apply model", str(error))
-            return
+            return False
         self._invalidate_preview_requests()
         self._cancel_crop()
         self.roi1_button.setChecked(False)
@@ -368,6 +389,7 @@ class MainWindow(QMainWindow):
         self._update_roi_input_ranges()
         self._sync_roi_inputs()
         self._refresh_summary()
+        return True
 
     def _open_image(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Open Image", "", "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
