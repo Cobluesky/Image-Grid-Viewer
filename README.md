@@ -1,6 +1,10 @@
 ﻿# 🖼️ Image Grid Viewer
 
-**v2.1.0 · Windows x64** — [Download ImageGridViewer.exe / 실행 파일 다운로드](https://github.com/Cobluesky/Image-Grid-Viewer/releases/download/2.1.0/ImageGridViewer.exe) · [Release notes / 변경 사항](https://github.com/Cobluesky/Image-Grid-Viewer/releases/tag/2.1.0)
+**Source / 소스: v2.2.0** · [Windows x64 — Latest published EXE / 최신 배포판](https://github.com/Cobluesky/Image-Grid-Viewer/releases/latest/download/ImageGridViewer.exe) · [Release notes / 변경 사항](https://github.com/Cobluesky/Image-Grid-Viewer/releases/latest)
+
+Check the release version before downloading. **Export all…** requires 2.2.0 or later.
+
+다운로드 전 배포 버전을 확인하세요. **Export all…**은 2.2.0 이상에서 지원합니다.
 
 <p align="center">
   <a href="#-english-version">English</a> | <a href="#-한국어-버전">한국어</a>
@@ -37,12 +41,16 @@
 - **Customizable Labels**: Real-time adjustment of grid label visibility, font scale (50% to 300%), and color.
 - **Inspect and export**: Double-click a cell for a 70% screen detail window. Return with Esc or Back. The preview fits the full PNG, JPG or BMP export, including a 10% margin on each side clipped to the original image edges. Drag the sidebar divider to resize it or switch between light and dark themes.
 
-### Portable presets · New in 2.1.0
-1. Open an image, apply a crop if needed and set the ROIs, columns and rows. Under **MODEL PRESETS**, click **Save as…** to save one model per JSON file.
-2. On another PC, open an image with the same original pixel dimensions. Click **Load…** or drop the JSON file onto the window. **Apply** reloads it from disk. Check alignment if the camera position changed.
-3. **Remove** only clears the session entry. **Open folder** opens the preset directory. Files contain the original dimensions, crop, ROIs and grid settings, not the image or its path.
+### Preset libraries · 2.2.0
 
-**Upgrading from 2.0:** Use **Export 2.0 model…** to export one model at a time without changing the original library. If the library is missing or unreadable, choose a backup `models.json`.
+**Import three models, add one, then choose `Export all…`. Opening the exported JSON in a new window restores all four models.**
+
+1. Choose **Import…** or drop a library JSON onto the window. A library replaces the current list. You can import it before opening an image.
+2. Open an image, select a model and click **Apply**. A library can mix resolutions, but the selected model must match the original image dimensions.
+3. Set the crop, ROIs, columns and rows. Click **Add…** and enter a name. Reuse a name to update that model after confirmation. **Remove** only removes an entry from the list.
+4. Choose **Export all…** to write the entire list to one JSON file. Changes stay in memory until export. Choose a new filename to keep the original library intact.
+
+**Compatibility:** Import a 2.0 `models.json` as a library or add individual 2.1 JSON files to the list. **Save single…** saves only the current image layout. Presets store original dimensions, crop, ROIs and grid settings, not photos or image paths.
 
 ### 🛠 Tech Stack
 - **Language**: Python 3.10+
@@ -133,12 +141,16 @@ This project is licensed under the **MIT License**.
 - **커스텀 라벨**: 그리드 라벨의 표시 여부, 크기(50%~300%), 색상을 실시간으로 변경할 수 있습니다.
 - **상세 보기 및 저장**: 셀을 더블클릭하면 화면 너비와 높이의 70% 크기로 상세 창이 열립니다. Esc 또는 Back으로 돌아갑니다. 미리보기는 PNG·JPG·BMP로 저장할 영역 전체를 보여줍니다. 상하좌우에 10%씩 여백을 추가하되 원본 경계에서 제한합니다. 사이드바 너비와 라이트·다크 테마도 조절할 수 있습니다.
 
-### 모델 프리셋 공유 · 2.1.0 신규 기능
-1. 이미지를 열고 필요한 경우 크롭을 적용한 뒤 ROI와 열·행 수를 설정합니다. **MODEL PRESETS → Save as…**에서 모델별 JSON 파일을 저장합니다.
-2. 다른 PC에서 원본 해상도가 같은 이미지를 엽니다. **Load…**로 JSON 파일을 선택하거나 창에 끌어다 놓습니다. **Apply**는 파일을 다시 읽어 적용합니다. 촬영 위치가 달라졌다면 정렬을 확인하세요.
-3. **Remove**는 현재 목록에서만 항목을 제거하며 파일을 삭제하지 않습니다. **Open folder**는 프리셋 폴더를 엽니다. JSON에는 원본 해상도, 크롭, ROI, 그리드 설정만 들어가며 사진과 원본 경로는 포함되지 않습니다.
+### 모델 프리셋 일괄 관리 · 2.2.0
 
-**2.0 사용자:** **Export 2.0 model…**에서 기존 모델을 하나씩 내보내세요. 기존 파일이 없거나 읽을 수 없으면 백업한 `models.json`을 선택합니다. 원본 설정은 변경되지 않습니다.
+**모델 3개가 담긴 JSON을 불러와 하나를 추가한 뒤 `Export all…`로 저장하면, 새 창에서 그 파일을 열었을 때 4개가 모두 복원됩니다.**
+
+1. **Import…**로 통합 JSON을 선택하거나 창에 끌어다 놓습니다. 이미지가 없어도 모든 모델을 불러올 수 있습니다. 통합 파일을 열면 현재 목록이 교체됩니다.
+2. 이미지를 열고 모델을 선택한 뒤 **Apply**로 적용합니다. 서로 다른 해상도의 모델을 한 파일에 담을 수 있지만, 적용할 때는 해당 모델과 이미지의 원본 해상도가 같아야 합니다.
+3. 크롭, ROI, 열·행 수를 설정하고 **Add…**에서 이름을 입력합니다. 기존 이름을 입력하면 확인 후 해당 모델을 갱신합니다. **Remove**는 목록에서만 제거합니다.
+4. **Export all…**로 목록 전체를 JSON 파일 하나에 저장합니다. 추가·삭제한 내용은 내보내기 전까지 파일에 반영되지 않습니다. 원본을 보존하려면 다른 파일명을 선택하세요.
+
+**이전 버전 호환:** 2.0의 `models.json`은 통째로 불러올 수 있습니다. 2.1의 개별 JSON은 현재 목록에 추가됩니다. **Save single…**은 현재 이미지의 설정만 저장합니다. JSON에는 원본 해상도, 크롭, ROI, 그리드 설정이 들어가며 사진과 이미지 경로는 포함되지 않습니다.
 
 ### 🛠 기술 스택 (Tech Stack)
 - **언어**: Python 3.10+

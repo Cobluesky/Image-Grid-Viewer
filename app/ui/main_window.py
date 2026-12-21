@@ -352,6 +352,12 @@ class MainWindow(QMainWindow):
             event.accept()
             self.models.load_path(path)
 
+    def closeEvent(self, event):
+        if self.models.can_discard():
+            super().closeEvent(event)
+        else:
+            event.ignore()
+
     def _capture_model(self):
         source = self._image_source
         if source is None:

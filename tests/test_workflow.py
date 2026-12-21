@@ -33,6 +33,7 @@ class WorkflowTests(unittest.TestCase):
         pyvips.Image.xyz(600, 400)[0].cast("ushort").pngsave(str(self.path), bitdepth=16)
         self.w = MainWindow()
         self.addCleanup(self.w.close)
+        self.addCleanup(setattr, self.w.models, "dirty", False)
         self.addCleanup(self.w._preview_pool.waitForDone)
         with patch.object(QFileDialog, "getOpenFileName", return_value=(str(self.path), "")):
             self.w._open_image()
@@ -126,7 +127,7 @@ class WorkflowTests(unittest.TestCase):
         rois = w.canvas.get_rois()
         path = self.folder / "모델 A.json"
         with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")):
-            w.models.add_button.click()
+            w.models.single_button.click()
         self.assertTrue(path.exists())
         self.assertFalse(w.models.path.exists())
         self.assertEqual(set(json.loads(path.read_text(encoding="utf-8"))), {"size", "crop", "rois", "grid"})
@@ -309,3 +310,111 @@ class WorkflowTests(unittest.TestCase):
             panel.export_legacy()
             save.assert_called_once_with(data)
         self.assertEqual(panel.path.read_text(), content)
+
+    def _library(self, count):
+        return {f"Model {i}": {"size": [600 + i, 400], "grid": {"columns": i + 1, "rows": 4},
+                "crop": {"left": 0, "top": 0, "right": 600, "bottom": 400}, "rois": [None, None]}
+                for i in range(count)}
+
+    def test_import_three_add_one_export_four(self):
+        source = self.folder / "models.json"
+        target = self.folder / "four.json"
+        originals = self._library(3)
+        source.write_text(json.dumps(originals))
+        panel = self.w.models
+        with patch("PySide6.QtWidgets.QMessageBox.warning"), \
+                patch.object(QFileDialog, "getOpenFileName", return_value=(str(source), "")):
+            panel.load_button.click()
+        self.assertEqual(panel.list.count(), 3)
+        with patch("PySide6.QtWidgets.QInputDialog.getText", return_value=("추가", True)):
+            panel.add_button.click()
+        self.assertEqual(panel.list.count(), 4)
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+            panel.export_button.click()
+        self.assertEqual(json.loads(source.read_bytes()), originals)
+        fresh = MainWindow()
+        self.addCleanup(fresh.close)
+        fresh.models.load_path(target)
+        self.assertEqual(fresh.models.list.count(), 4)
+        saved = json.loads(target.read_bytes())
+        self.assertEqual(saved.pop("추가")["grid"], {"columns": 6, "rows": 4})
+        self.assertEqual(saved, originals)
+
+    def test_twenty_models_and_cancelled_replacement(self):
+        from PySide6.QtWidgets import QMessageBox
+        panel = self.w.models
+        many = self.folder / "many.json"
+        data = self._library(20)
+        many.write_text(json.dumps(data))
+        panel.load_path(many)
+        self.assertEqual(panel.list.count(), 20)
+        out = self.folder / "all.json"
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(out), "")):
+            panel.export_all()
+        self.assertEqual(json.loads(out.read_bytes()), data)
+        panel.remove()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+            panel.load_path(many)
+            self.assertEqual(panel.list.count(), 19)
+            self.assertFalse(self.w.close())
+        panel.dirty = False
+
+    def test_duplicate_names_rejected_without_partial_import(self):
+        panel = self.w.models
+        source = self.folder / "library.json"
+        original = self._library(3)
+        source.write_text(json.dumps(original))
+        panel.load_path(source)
+        model = json.dumps(original["Model 0"])
+        for bad in ("{\"A\":" + model + ",\"A\":" + model + "}",
+                    json.dumps({"ok": original["Model 0"], "broken": {}})):
+            source.write_text(bad)
+            with patch("PySide6.QtWidgets.QMessageBox.warning") as warn:
+                panel.load_path(source)
+                warn.assert_called_once()
+            self.assertEqual(panel.records, original)
+
+    def test_single_file_cannot_replace_a_library(self):
+        from PySide6.QtWidgets import QMessageBox
+        panel = self.w.models
+        path = self.folder / "models.json"
+        original = self._library(3)
+        path.write_text(json.dumps(original))
+        panel.load_path(path)
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")), \
+                patch.object(QMessageBox, "warning"), \
+                patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            panel.save()
+        self.assertEqual(json.loads(path.read_bytes()), original)
+
+    def test_same_named_single_preserves_collection_entry(self):
+        panel = self.w.models
+        path = self.folder / "collection.json"
+        entries = self._library(3)
+        path.write_text(json.dumps(entries))
+        panel.load_path(path)
+        single = self.folder / "Model 0.json"
+        modified = self._library(1)["Model 0"]
+        modified["grid"]["columns"] = 10
+        single.write_text(json.dumps(modified))
+        panel.load_path(single)
+        self.assertEqual(panel.list.count(), 4)
+        self.assertEqual(panel.records["Model 0"], entries["Model 0"])
+        self.assertTrue(panel.dirty)
+
+    def test_bad_entry_cannot_corrupt_exported_library(self):
+        from PySide6.QtWidgets import QMessageBox
+        panel = self.w.models
+        path = self.folder / "collection.json"
+        path.write_text(json.dumps(self._library(3)))
+        before = path.read_bytes()
+        panel.load_path(path)
+        panel.records["invalid"] = {"grid": {}}
+        panel.dirty = True
+        with patch.object(QFileDialog, "getSaveFileName", return_value=(str(path), "")), \
+                patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes), \
+                patch.object(QMessageBox, "warning") as warning:
+            panel.export_all()
+            self.assertEqual(path.read_bytes(), before)
+            self.assertTrue(panel.dirty)
+            warning.assert_called_once()
